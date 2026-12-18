@@ -1,0 +1,136 @@
+# Destino no repositório shoppingtododia: .github/workflows/stod-site.yml
+# Verificação local de páginas estáticas. Sem acesso à Oracle nem publicação.
+name: ShoppingTodoDia | Site e Shopee
+
+on:
+  pull_request:
+    branches: [main, reformulacao-v2]
+  push:
+    branches: [main, reformulacao-v2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    name: Conferir páginas, estilos e catálogo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Obter o código sem guardar credenciais
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Validar o site sem executar JavaScript ou chamar as APIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urljoin, urlsplit
+          import os
+
+          errors = []
+          warnings = []
+          domain = 'shoppingtododia.com.br'
+
+          class HTML(HTMLParser):
+              def __init__(self, path):
+                  super().__init__()
+                  self.root = 'https://' + domain + '/' + path
+                  self.title = []
+                  self.in_title = False
+                  self.ends = {'body':0, 'html':0}
+                  self.tags = set()
+                  self.styles = set()
+                  self.links = set()
+
+              def handle_starttag(self, tag, attrs):
+                  self.tags.add(tag)
+                  if tag == 'title':
+                      self.in_title = True
+                  if tag not in ('a', 'link'):
+                      return
+                  a = dict(attrs)
+                  url = (a.get('href') or '').strip()
+                  if not url:
+                      return
+                  loc = urlsplit(urljoin(self.root, url))
+                  if loc.scheme not in ('http','https') or loc.hostname not in (domain,'www.'+domain):
+                      return
+                  if tag == 'a':
+                      self.links.add(loc.path)
+                  elif 'stylesheet' in (a.get('rel') or '').lower().split():
+                      self.styles.add(loc.path)
+
+              def handle_endtag(self, tag):
+                  if tag == 'title':
+                      self.in_title = False
+                  if tag in self.ends:
+                      self.ends[tag] += 1
+
+              def handle_data(self, data):
+                  if self.in_title:
+                      self.title.append(data)
+
+          def regular_file(p):
+              return (not p.is_symlink() and not any(d.is_symlink() for d in p.parents)
+                      and p.is_file() and p.stat().st_size > 0)
+
+          def verify(name, required_styles):
+              p = Path(name)
+              if not regular_file(p):
+                  errors.append((name,'Página ausente, vazia ou link simbólico.'))
+                  return
+              page = HTML(name)
+              try:
+                  page.feed(p.read_text(encoding='utf-8-sig'))
+                  page.close()
+              except (UnicodeError, ValueError, OSError):
+                  errors.append((name,'Confira a codificação UTF-8 e os endereços do HTML.'))
+                  return
+              if not ''.join(page.title).strip():
+                  errors.append((name,'Título ausente ou vazio.'))
+              for tag, count in page.ends.items():
+                  if tag not in page.tags or count == 0:
+                      errors.append((name, 'Estrutura incompleta para ' + tag + '.'))
+                  elif count > 1:
+                      warnings.append((name, 'Fechamento repetido de ' + tag + '.'))
+              for css in required_styles:
+                  if '/' + css not in page.styles:
+                      errors.append((name, 'Falta referência ao estilo ' + css + '.'))
+              if name == 'index.html' and '/shopee/shopee.html' not in page.links:
+                  errors.append((name,'Falta o link para a página da Shopee.'))
+
+          styles = ['main.css','shopee/shopee.css']
+          for css in styles:
+              if not regular_file(Path(css)) or not Path(css).read_bytes().strip():
+                  errors.append((css,'CSS ausente, vazio ou link simbólico.'))
+          verify('index.html', styles[:1])
+          verify('shopee/shopee.html', styles)
+          folder = Path('shopee/shopee-artigos')
+          if folder.is_symlink() or folder.parent.is_symlink() or not folder.is_dir():
+              errors.append((str(folder),'Diretório de artigos ausente ou inválido.'))
+              articles = []
+          else:
+              articles = list(folder.glob('*.html'))
+              if not articles:
+                  errors.append((str(folder),'Nenhum artigo HTML na pasta ativa.'))
+              missing = sum(not regular_file(p) for p in articles)
+              if missing:
+                  errors.append((str(folder), f'{missing} artigo(s) vazio(s) ou inválido(s).'))
+          for level, notices in [('warning',warnings), ('error',errors)]:
+              for path, message in notices:
+                  print(f'::{level} file={path}::{message}')
+          summary = (f'Páginas centrais verificadas: 2. Artigos HTML encontrados: {len(articles)}. '
+                     f'Avisos: {len(warnings)}. Erros: {len(errors)}.')
+          print(summary)
+          if os.getenv('GITHUB_STEP_SUMMARY'):
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:
+                  f.write('### ShoppingTodoDia — site e Shopee\n\n' + summary + '\n')
+          raise SystemExit(1 if errors else 0)
+          PY
