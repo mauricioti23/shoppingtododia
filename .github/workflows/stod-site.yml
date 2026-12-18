@@ -9,8 +9,7 @@ on:
     branches: [main, reformulacao-v2]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   site:
@@ -18,11 +17,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Obter o código sem guardar credenciais
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: false
+      - name: Ler apenas os arquivos públicos do site no commit do evento
+        shell: bash
+        run: |
+          set -euo pipefail
+          # O site é público. O Git acessa o commit sem chaves e sem inicializar
+          # submódulos do backend, que não fazem parte desta verificação.
+          export GIT_TERMINAL_PROMPT=0
+          git init --quiet
+          git -c protocol.version=2 fetch --quiet --no-tags --depth=1 --no-recurse-submodules \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          git restore --source=FETCH_HEAD --worktree -- \
+            index.html main.css shopee/shopee.html shopee/shopee.css shopee/shopee-artigos/
 
       - name: Validar o site sem executar JavaScript ou chamar as APIs
         shell: bash
